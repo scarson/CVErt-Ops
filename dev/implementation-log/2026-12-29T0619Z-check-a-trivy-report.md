@@ -11,6 +11,7 @@
 - **Packages Trivy marks as third-party are left out.** An nginx from nginx.org carries the distribution in its purl, and Debian's fixes do not apply to its versions. Trivy leaves them out of its own matching for the same reason (`pkg/detector/ospkg/driver/driver.go`).
 - **All system packages are left out when Trivy names a supplier** (`Metadata.OS.Supplier`, such as RapidFort). The vendor's fixes carry its own version numbers, so the distribution's advisories could wrongly clear them.
 - **Packages Root.io or Seal Security rebuilt are left out one by one**, by the marks Trivy uses, because the rest of such an image is the distribution's.
+- **Ubuntu Pro's FIPS builds are left out.** Trivy gives them the package URL of the plain release, whose fixes have other numbers, and OSV has two FIPS streams the report does not tell apart. The check endpoint itself still answers such a package URL from the plain release.
 - **An npm alias is resolved, and an address in place of a version is never sent.** Trivy copies both from an npm lock file of version 1. The alias would be checked, or watched, under a name that has no advisories. This also applies to `watchlists items replace`.
 - **IDs that hold an address are not sent**, and the table cuts a package URL's qualifiers: both can hold download credentials.
 - **Unknown purl types are sent**, so that the server stays the one authority on what it supports.

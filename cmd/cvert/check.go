@@ -480,7 +480,7 @@ func describeComponent(c *gen.CheckComponent) string {
 	if c.Kind == gen.CheckComponentKindProduct {
 		return deref(c.Vendor) + ":" + deref(c.Product) + "@" + c.Version
 	}
-	return deref(c.Ecosystem) + "/" + deref(c.Name) + "@" + c.Version
+	return withoutAddress(deref(c.Ecosystem) + "/" + deref(c.Name) + "@" + c.Version)
 }
 
 // describeItem names an input item that got no answer.
@@ -494,6 +494,6 @@ func describeItem(it gen.CheckItem) string {
 		}
 		return *it.Cpe
 	default:
-		return deref(it.Ecosystem) + "/" + deref(it.Name) + "@" + deref(it.Version)
+		return withoutAddress(deref(it.Ecosystem) + "/" + deref(it.Name) + "@" + deref(it.Version))
 	}
 }

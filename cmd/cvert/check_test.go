@@ -489,6 +489,18 @@ func TestCheckTableShowsNoAddress(t *testing.T) {
 	}
 }
 
+func TestCheckTableShowsNoAddressOfAnAnsweredItem(t *testing.T) {
+	srv := checkServer(t, answering(func(_ int, _ gen.CheckItem) map[string]any {
+		r := noAdvisoryResult()
+		r["component"] = map[string]any{"kind": "package", "ecosystem": "npm", "name": "dep", "version": "https://x.example/a?token=hunter2"}
+		return r
+	}))
+	res := runCLI(t, srv.URL, "pkg:npm/dep@https:%2F%2Fx.example%2Fa%3Ftoken%3Dhunter2\n", "--output", "table", "check")
+	if res.code != exitOK || !strings.Contains(res.stdout, "npm/dep@https:") || strings.Contains(res.stdout, "hunter2") {
+		t.Errorf("exit %d, stdout %q", res.code, res.stdout)
+	}
+}
+
 func TestCheckTableHasARowForEveryItem(t *testing.T) {
 	big := "pkg:npm/" + strings.Repeat("x", apiclient.MaxCheckBatchBytes) + "@1"
 	srv := checkServer(t, answering(func(_ int, item gen.CheckItem) map[string]any {

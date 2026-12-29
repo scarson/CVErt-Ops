@@ -113,7 +113,7 @@ func TestCheckTrivy_CountsTheInput(t *testing.T) {
 		t.Errorf("input_coverage %+v", c)
 	}
 	for _, note := range []string{
-		`1 package is left out, because it is not the distribution's own build, whose advisories do not cover it: "nginx"`,
+		`1 package is left out, because it is not the distribution's standard build, whose advisories do not cover it: "nginx"`,
 		`1 package is left out, because the input gives no package URL: "vendored"`,
 	} {
 		if !strings.Contains(res.stderr, note) {
@@ -136,20 +136,21 @@ func TestCheckTrivy_LeavesOutOtherBuilders(t *testing.T) {
 	}
 }
 
-// Root.io and Seal Security mark their builds in each package's own version or name.
+// Root.io and Seal Security mark their builds in each package's own version or name, and Ubuntu its FIPS builds.
 func TestCheckTrivy_LeavesOutVendorBuilds(t *testing.T) {
 	const deb, apk = "?distro=ubuntu-20.04", "?distro=3.19.1"
 	entries := []string{
 		osPackage("nginx@1.22.1-9+deb12u2.root.io.0", "pkg:deb/ubuntu/nginx@1.22.1-9%2Bdeb12u2.root.io.0"+deb, `"Version":"1.22.1","Release":"9+deb12u2.root.io.0","SrcName":"nginx","SrcVersion":"1.22.1","SrcRelease":"9+deb12u2.root.io.0"`),
 		osPackage("libssl3@3.1.4-r10071", "pkg:apk/alpine/libssl3@3.1.4-r10071"+apk, `"Version":"3.1.4-r10071","SrcName":"openssl","SrcVersion":"3.1.4-r10071"`),
 		osPackage("seal-wget@1.21-1", "pkg:deb/ubuntu/seal-wget@1.21-1"+deb, `"Version":"1.21","Release":"1","SrcName":"wget","SrcVersion":"1.21","SrcRelease":"1"`),
+		osPackage("libssl1.1@1.1.1-1ubuntu2.fips.2.1~18.04.23.3", "pkg:deb/ubuntu/libssl1.1@1.1.1-1ubuntu2.fips.2.1~18.04.23.3?distro=ubuntu-18.04", `"Version":"1.1.1","Release":"1ubuntu2.fips.2.1~18.04.23.3","SrcName":"openssl","SrcVersion":"1.1.1","SrcRelease":"1ubuntu2.fips.2.1~18.04.23.3"`),
 		osPackage("tar@1.30-r1007", "pkg:apk/alpine/tar@1.30-r1007"+apk, `"Version":"1.30-r1007","SrcName":"tar","SrcVersion":"1.30-r1007"`),
 	}
 	res, sent, out := checkTrivy(t, trivyReportOf(trivyTarget("os-pkgs", entries...)))
-	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 3 {
+	if len(sent) != 1 || deref(sent[0].Id) != "tar@1.30-r1007" || out.InputCoverage.Skipped != 4 {
 		t.Errorf("exit %d, sent %+v, coverage %+v; want the distribution's tar alone", res.code, sent, out.InputCoverage)
 	}
-	if !strings.Contains(res.stderr, `whose advisories do not cover it: "nginx", "libssl3", "seal-wget"`) {
+	if !strings.Contains(res.stderr, `whose advisories do not cover it: "nginx", "libssl3", "seal-wget", "libssl1.1"`) {
 		t.Errorf("stderr %q", res.stderr)
 	}
 }

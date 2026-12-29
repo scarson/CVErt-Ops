@@ -36,8 +36,8 @@ type softwarePackage struct {
 }
 
 // trivyDetails are what a Trivy report alone says about a package: its ID there, the
-// source package a distribution built it from, and whether it is a system package that
-// someone other than the distribution built.
+// source package a distribution built it from, and whether it is a system package other
+// than the distribution's standard build, such as a third party's.
 type trivyDetails struct {
 	id, sourceName, sourceVersion string
 	thirdParty                    bool
@@ -123,7 +123,7 @@ type trivyPackage struct {
 // details returns p's trivyDetails. system says whether p is a package of the operating
 // system, and supplier who rebuilt that system's packages, if anyone.
 func (p trivyPackage) details(system bool, supplier string) trivyDetails {
-	d := trivyDetails{id: p.ID, thirdParty: system && (supplier != "" || p.Repository.Class == "third-party" || p.vendorBuild())}
+	d := trivyDetails{id: p.ID, thirdParty: system && (supplier != "" || p.Repository.Class == "third-party" || p.separateBuild())}
 	if p.SrcName == "" || p.SrcVersion == "" {
 		return d
 	}
@@ -141,10 +141,15 @@ func (p trivyPackage) details(system bool, supplier string) trivyDetails {
 // Ubuntu and on Alpine, as Trivy recognises one (pkg/detector/ospkg/rootio/supplier.go).
 var rootIOVersion = regexp.MustCompile(`\.root\.io|-r\d007\d`)
 
-// vendorBuild reports whether the package itself is marked as the build of a vendor that
-// replaces a distribution's packages: Root.io by the version, Seal Security by the name.
-func (p trivyPackage) vendorBuild() bool {
-	return rootIOVersion.MatchString(p.Version+"-"+p.Release) || rootIOVersion.MatchString(p.SrcVersion+"-"+p.SrcRelease) ||
+// ubuntuFIPSVersion matches the version of a FIPS build of Ubuntu Pro. Its fixes have
+// numbers of their own, and Trivy gives it the package URL of the plain release.
+var ubuntuFIPSVersion = regexp.MustCompile(`(?i)ubuntu.*fips`)
+
+// separateBuild reports whether the package itself is marked as a build with fixes of its
+// own: Root.io's and Ubuntu's FIPS builds by the version, Seal Security's by the name.
+func (p trivyPackage) separateBuild() bool {
+	return ubuntuFIPSVersion.MatchString(p.Version+"-"+p.Release) || ubuntuFIPSVersion.MatchString(p.SrcVersion+"-"+p.SrcRelease) ||
+		rootIOVersion.MatchString(p.Version+"-"+p.Release) || rootIOVersion.MatchString(p.SrcVersion+"-"+p.SrcRelease) ||
 		strings.HasPrefix(p.Name, "seal-") || strings.HasPrefix(p.SrcName, "seal-")
 }
 
@@ -299,8 +304,8 @@ type leftOutPackages struct {
 	noPurl   []string
 	// noRelease are the packages whose version is an address (registryPurl).
 	noRelease []string
-	// notDistribution are the system packages of a check that someone other than the
-	// distribution built.
+	// notDistribution are the system packages of a check that are not the distribution's
+	// standard builds.
 	notDistribution []string
 }
 
@@ -487,7 +492,7 @@ func (inv *invocation) noteLeftOut(l leftOutPackages) {
 	}
 	note(total, "a watchlist takes no version for this type yet", cutList(counts))
 	note(len(l.unusable), "the package URL has no version, or a part that a watchlist does not take", inv.packageNotes(l.unusable))
-	note(len(l.notDistribution), "it is not the distribution's own build, whose advisories do not cover it", inv.packageNotes(l.notDistribution))
+	note(len(l.notDistribution), "it is not the distribution's standard build, whose advisories do not cover it", inv.packageNotes(l.notDistribution))
 	note(len(l.noRelease), "the version is an address, not a release", inv.packageNotes(l.noRelease))
 	note(len(l.noPurl), "the input gives no package URL", inv.packageNotes(l.noPurl))
 }

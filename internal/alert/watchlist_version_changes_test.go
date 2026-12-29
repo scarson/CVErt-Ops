@@ -117,11 +117,11 @@ func TestWatchlistVersionChange_ItemWithoutVersion(t *testing.T) {
 
 	f.replace(t, ctx, plain)
 	f.evaluateBatch(t, ctx)
-	f.assertOpen(t, ctx, "the version removed", cveVerFrom2, cveVerNoOrder) // the CNA's CVE needs a version to match
+	f.assertOpen(t, ctx, "the version removed", cveVerFrom2, cveVerNoOrder, cveVerCNA)
 
 	ingestSeverityChange(t, ctx, f.tdb, cveVerBelow2)
 	f.evaluateBatch(t, ctx)
-	f.assertOpen(t, ctx, "a CVE changed", cveVerBelow2, cveVerFrom2, cveVerNoOrder)
+	f.assertOpen(t, ctx, "a CVE changed", cveVerBelow2, cveVerFrom2, cveVerNoOrder, cveVerCNA)
 	ageCorpus(t, ctx, f.db)
 
 	f.replace(t, ctx, verWidget("3.0.0"))

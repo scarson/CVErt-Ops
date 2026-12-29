@@ -17,6 +17,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -56,6 +57,10 @@ func TestWatchlistPackage_MatchesPairwiseComparison(t *testing.T) {
 		for range rng.Intn(5) {
 			eco, name := draw()
 			patch.AffectedPackages = append(patch.AffectedPackages, feed.AffectedPackage{Ecosystem: eco, PackageName: name, Introduced: "0"})
+		}
+		for range rng.Intn(3) {
+			eco, name := []string{"PyPI", "npm"}[rng.Intn(2)], drawnNames[rng.Intn(len(drawnNames))]
+			patch.CNAAffected = append(patch.CNAAffected, feed.CNAAffected{Vendor: "v", Product: name, PackageKey: ecosystem.PackageKeyFor(eco, name)})
 		}
 		tdb.MustIngest(t, ctx, patch, "osv")
 	}

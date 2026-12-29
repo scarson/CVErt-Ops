@@ -819,9 +819,12 @@ var alertEventWatchlistMatchesSQL = `LEFT JOIN LATERAL (
       AND wi.deleted_at IS NULL
       AND (
         (wi.item_type = 'cve' AND wi.cve_id = ae.cve_id)
-        OR (wi.item_type = 'package' AND wi.version IS NULL AND EXISTS (
+        OR (wi.item_type = 'package' AND wi.version IS NULL AND (EXISTS (
             SELECT 1 FROM cve_affected_packages cap
-            WHERE cap.cve_id = ae.cve_id AND ` + dsl.WatchlistPackageMatchSQL("cap", "wi") + `))
+            WHERE cap.cve_id = ae.cve_id AND ` + dsl.WatchlistPackageMatchSQL("cap", "wi") + `)
+          OR EXISTS (
+            SELECT 1 FROM cve_cna_affected cna
+            WHERE cna.cve_id = ae.cve_id AND ` + dsl.WatchlistPackageKeyMatchSQL("cna", "wi") + `)))
         OR (wi.item_type = 'cpe' AND EXISTS (
             SELECT 1 FROM cve_affected_cpes cac
             WHERE cac.cve_id = ae.cve_id AND ` + dsl.WatchlistCPEMatchSQL("cac", dsl.WatchlistCPEPrefixSQL("wi")) + `))

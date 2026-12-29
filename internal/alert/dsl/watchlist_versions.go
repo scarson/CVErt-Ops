@@ -33,9 +33,10 @@ func versionedPackagesSQL(items string) string {
                   ) item`
 }
 
-// versionedPackageKeysSQL selects the CNA package key of each of items, check.KeysFor's CNA
-// package keys, and the watchlist of the item. items is as in versionedPackagesSQL.
-func versionedPackageKeysSQL(items string) string {
+// packageKeysSQL selects the CNA package key of each of items, check.KeysFor's CNA package
+// keys, and the watchlist of the item. items is a FROM and WHERE clause that reads package items
+// as wi, whose placeholders it has. An item of a distribution gives a key that no CNA row has.
+func packageKeysSQL(items string) string {
 	return `SELECT ` + ecosystem.PackageKeyForSQL("wi.ecosystem", "wi.package_name") + ` AS package_key, wi.watchlist_id
                   ` + items + `
                     AND (wi.package_name IS NOT NULL)::int = 1`
@@ -54,9 +55,15 @@ func VersionedPackageMatchSQL(pkg string) string {
 // VersionedItemsSQL item reads the cve_cna_affected row aliased cna. Its placeholders are
 // VersionedItemsSQL's.
 func VersionedPackageKeyMatchSQL(cna string) string {
+	return packageKeyMatchSQL(cna, VersionedItemsSQL())
+}
+
+// packageKeyMatchSQL is the condition under which the cve_cna_affected row aliased cna names,
+// by its package URL, the package of one of items. items is as in packageKeysSQL.
+func packageKeyMatchSQL(cna, items string) string {
 	return cna + `.package_key IS NOT NULL
           AND (` + cna + `.package_key IN (
-              SELECT wanted.package_key FROM (` + versionedPackageKeysSQL(VersionedItemsSQL()) + `) wanted
+              SELECT wanted.package_key FROM (` + packageKeysSQL(items) + `) wanted
           )) IS TRUE`
 }
 
@@ -102,9 +109,16 @@ func versionCandidatesSQL(columns, items string) string {
     JOIN cve_affected_packages cap ON cap.ecosystem = wanted.ecosystem
      AND ` + ecosystem.FoldedNameSQL("cap.ecosystem", "cap.package_name") + ` = wanted.name
     UNION ALL
-    SELECT ` + columns + ` FROM (` + versionedPackageKeysSQL(items) + `) wanted
-    JOIN cve_cna_affected cna ON cna.package_key = wanted.package_key
+    ` + packageKeyCVEsSQL(columns, items) + `
 `
+}
+
+// packageKeyCVEsSQL selects columns, of cve_id and watchlist_id, for each CVE whose CNA names, by
+// its package URL, the package of one of items, with that item's watchlist. items is as in
+// packageKeysSQL.
+func packageKeyCVEsSQL(columns, items string) string {
+	return `SELECT ` + columns + ` FROM (` + packageKeysSQL(items) + `) wanted
+    JOIN cve_cna_affected cna ON cna.package_key = wanted.package_key`
 }
 
 // ChangedVersionCandidatesSQL selects each CVE that names the package of an item with a version

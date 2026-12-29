@@ -16,6 +16,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -23,8 +24,8 @@ import (
 )
 
 // watchlistMatchesSQL compares every live item of the lists $1 in org $2 with every CVE,
-// stored package and stored CPE: the definition of a watchlist match (PLAN.md section 9.2),
-// written out.
+// stored package, stored CNA package key and stored CPE: the definition of a match of an item
+// without a version (PLAN.md section 9.2), written out.
 const watchlistMatchesSQL = `
 	SELECT cves.cve_id FROM cves
 	WHERE COALESCE(lower(cves.status), '') NOT IN ('rejected', 'withdrawn')
@@ -43,6 +44,13 @@ const watchlistMatchesSQL = `
 	                AND CASE WHEN cap.ecosystem = 'PyPI'
 	                    THEN regexp_replace(lower(cap.package_name), '[-_.]+', '-', 'g') = regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g')
 	                    ELSE lower(cap.package_name) = lower(wi.package_name) END)
+	            OR EXISTS (
+	              SELECT 1 FROM cve_cna_affected cna
+	              WHERE cna.cve_id = cves.cve_id
+	                AND cna.package_key = CASE wi.ecosystem
+	                    WHEN 'PyPI' THEN 'PyPI/' || regexp_replace(lower(wi.package_name), '[-_.]+', '-', 'g')
+	                    WHEN 'Packagist:https://packages.drupal.org/8' THEN 'Packagist/' || lower(wi.package_name)
+	                    ELSE wi.ecosystem || '/' || lower(wi.package_name) END)
 	          END)
 	ORDER BY cves.cve_id`
 
@@ -109,6 +117,8 @@ func TestWatchlistCVESetSQL_MatchesRuleCondition(t *testing.T) {
 		cveUbuntu     = "CVE-2026-33007"
 		cveEscapedCPE = "CVE-2026-33008"
 		cveNoProducts = "CVE-2026-33009"
+		cveKeyPyPI    = "CVE-2026-33010" // these two name a package by the CNA's package URL alone
+		cveKeyDrupal  = "CVE-2026-33011"
 	)
 	for id, pkg := range map[string]feed.AffectedPackage{
 		cvePyPI:       {Ecosystem: "PyPI", PackageName: "Foo_Bar.baz"},
@@ -131,6 +141,12 @@ func TestWatchlistCVESetSQL_MatchesRuleCondition(t *testing.T) {
 			patch.AffectedCPEs = []feed.AffectedCPE{{CPE: cpe, CPENormalized: cpe}}
 		}
 		tdb.MustIngest(t, ctx, patch, "nvd")
+	}
+	for id, key := range map[string]string{cveKeyPyPI: "PyPI/foo-bar-baz", cveKeyDrupal: "Packagist/drupal/widget"} {
+		tdb.MustIngest(t, ctx, feed.CanonicalPatch{CVEID: id, Status: "Published", CNAAffected: []feed.CNAAffected{
+			{Vendor: "acme", Product: "widget", PackageKey: key},
+			{Vendor: "acme", Product: "another product", PackageKey: ""},
+		}}, "mitre")
 	}
 
 	// Items of every type made from the corpus itself.
@@ -182,9 +198,12 @@ func TestWatchlistCVESetSQL_MatchesRuleCondition(t *testing.T) {
 		none       bool     // the lists must match nothing
 	}{
 		{name: "PyPI name with other separators", watchlists: list(packageItem("PyPI", "foo-bar__baz")),
-			include: []string{cvePyPI}, exclude: []string{cvePyPIOther}},
+			include: []string{cvePyPI, cveKeyPyPI}, exclude: []string{cvePyPIOther}},
 		{name: "PyPI name as stored", watchlists: list(packageItem("PyPI", "foo_bar.baz")),
 			include: []string{cvePyPI, cvePyPIOther}},
+		{name: "Packagist package of a CNA", watchlists: list(packageItem("Packagist", "Drupal/Widget")), include: []string{cveKeyDrupal}},
+		{name: "Drupal package of a CNA", watchlists: list(packageItem(ecosystem.DrupalPackages, "drupal/widget")), include: []string{cveKeyDrupal}},
+		{name: "a CNA's package in another ecosystem", watchlists: list(packageItem("npm", "foo-bar-baz"), packageItem("Debian", "drupal/widget"), packageItem("PyPI", "foo-bar")), none: true},
 		{name: "npm name keeps its separators", watchlists: list(packageItem("npm", "Scope_Widget")),
 			include: []string{cveNpmUnder}, exclude: []string{cveNpmHyphen}},
 		{name: "distribution without a release", watchlists: list(packageItem("Debian", "widgetlib")),

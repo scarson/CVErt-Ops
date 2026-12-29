@@ -15,7 +15,7 @@ import (
 // of thousands of CVEs, for which that condition would look each CVE up. No watchlists give
 // an empty set.
 //
-// IDs can repeat, and an ID from a CVE item need not be in source: use the result only as
+// IDs can repeat, and an ID from a CVE item or from a CNA's package URL need not be in source: use the result only as
 // the right side of IN over source. source becomes part of the SQL text, so it must be a
 // constant of the caller, never input.
 //
@@ -35,10 +35,12 @@ func WatchlistCVESetSQL(source string, watchlistIDs []uuid.UUID, orgID uuid.UUID
       AND ` + watchlistsPackageNameSQL("cap") + `
       AND ` + watchlistsPackageMatchSQL("cap") + `
     UNION ALL
+    ` + packageKeyCVEsSQL("cve_id", plainPackageItemsSQL()) + `
+    UNION ALL
     SELECT cac.cve_id FROM ` + source + ` src
     JOIN cve_affected_cpes cac ON cac.cve_id = src.cve_id
     WHERE EXISTS (SELECT 1 ` + liveItemsSQL("cpe") + `)
       AND ` + watchlistsCPEStartSQL("cac") + `
       AND ` + watchlistsCPEMatchSQL("cac") + `
-`, []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
+`, []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
 }

@@ -219,15 +219,24 @@ func watchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool
 // start as no item does.
 //
 // A package item's ecosystem matches a stored ecosystem that equals it or starts with it
-// followed by a colon, so "Debian" covers every Debian release.
+// followed by a colon, so "Debian" covers every Debian release. It also matches a CVE whose CNA
+// names the package by its package URL (cve_cna_affected.package_key), which is all there is
+// until a feed of packages lists the CVE.
 func plainWatchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates bool) sqlPart {
 	ids := pq.Array(watchlistIDs)
-	args := []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
+	args := []any{ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID, ids, orgID}
 	packageMatch := watchlistsPackageMatchSQL("cap")
+	keyMatch := `cves.cve_id IN (` + packageKeyCVEsSQL("cve_id", plainPackageItemsSQL()) + `)`
 	cpeMatch := watchlistsCPEMatchSQL("cac")
 	if hasCandidates {
 		packageMatch += `
         OFFSET 0`
+		keyMatch = `EXISTS (
+        SELECT 1 FROM cve_cna_affected cna
+        WHERE cna.cve_id = cves.cve_id
+          AND ` + packageKeyMatchSQL("cna", plainPackageItemsSQL()) + `
+        OFFSET 0
+    )`
 		cpeMatch += `
         OFFSET 0`
 	} else {
@@ -246,12 +255,12 @@ func plainWatchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates
           AND wi.deleted_at IS NULL
           AND wi.cve_id       = cves.cve_id
     )
-    OR (EXISTS (SELECT 1 ` + plainPackageItemsSQL() + `) AND EXISTS (
+    OR (EXISTS (SELECT 1 ` + plainPackageItemsSQL() + `) AND (EXISTS (
         SELECT 1 FROM cve_affected_packages cap
         CROSS JOIN LATERAL ` + coveringEcosystemsSQL("cap") + `
         WHERE cap.cve_id = cves.cve_id
           AND ` + packageMatch + `
-    ))
+    ) OR ` + keyMatch + `))
     OR (EXISTS (SELECT 1 ` + liveItemsSQL("cpe") + `) AND EXISTS (
         SELECT 1 FROM cve_affected_cpes cac
         WHERE cac.cve_id = cves.cve_id
@@ -266,12 +275,18 @@ func plainWatchlistExpr(watchlistIDs []uuid.UUID, orgID uuid.UUID, hasCandidates
 // by the stored ecosystem's rule. The alert-event listing uses it to name an event's
 // matching items. Rules look a package up among all items with watchlistsPackageMatchSQL,
 // which selects by the same comparison, so an event's listed matches are the items that
-// make the rule fire.
+// make the rule fire. WatchlistPackageKeyMatchSQL is the other way in which an item matches.
 func WatchlistPackageMatchSQL(pkg, item string) string {
 	return `(lower(` + pkg + `.ecosystem) = lower(` + item + `.ecosystem)
               OR starts_with(lower(` + pkg + `.ecosystem), lower(` + item + `.ecosystem) || ':'))
          AND ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", pkg+".package_name") +
 		` = ` + ecosystem.FoldedNameSQL(pkg+".ecosystem", item+".package_name")
+}
+
+// WatchlistPackageKeyMatchSQL is the condition under which the cve_cna_affected row aliased cna
+// names, by its package URL, the package of the package watchlist item aliased item.
+func WatchlistPackageKeyMatchSQL(cna, item string) string {
+	return cna + `.package_key = ` + ecosystem.PackageKeyForSQL(item+".ecosystem", item+".package_name")
 }
 
 // coveringEcosystemsSQL is a relation to join with the cve_affected_packages row aliased pkg:

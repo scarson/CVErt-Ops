@@ -479,7 +479,7 @@ func TestIngest_RenameTakesAnEventBeingRecorded(t *testing.T) {
 			rule := s.MustCreateAlertRule(t, ctx, org, "RenameRecordRule")
 
 			renamed, renameDone := make(chan error, 1), make(chan struct{})
-			recheck := &store.AlertRecheck{Rule: rule, Match: func(context.Context, *sql.Tx, []string) ([]store.AlertEventMatch, error) {
+			recheck := &store.AlertRecheck{Rule: rule, Match: func(context.Context, *sql.Tx, []string, bool) ([]store.AlertEventMatch, error) {
 				go func() {
 					defer close(renameDone)
 					renamed <- merge.Ingest(ctx, s.Store, withPackage(cveID, native, "rename-record"), "osv")

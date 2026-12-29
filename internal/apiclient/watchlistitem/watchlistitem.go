@@ -198,6 +198,9 @@ func Validate(item gen.CreateWatchlistItemBody) (gen.CreateWatchlistItemBody, *R
 			if strings.ContainsFunc(*item.Version, unicode.IsControl) {
 				return refuse("version", ReasonInvalidText)
 			}
+			if strings.ContainsFunc(*item.PackageName, unicode.IsControl) {
+				return refuse("package_name", ReasonInvalidText)
+			}
 			out.Version = item.Version
 		}
 		return out, nil

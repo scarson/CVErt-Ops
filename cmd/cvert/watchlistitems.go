@@ -61,7 +61,7 @@ func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refus
 	case watchlistitem.ReasonInvalidText:
 		switch r.Field {
 		case "package_name":
-			return fmt.Sprintf("package_name must be 1 to %d characters", watchlistitem.MaxPackageNameLen)
+			return fmt.Sprintf("package_name must be 1 to %d characters, without control characters if the item has a version", watchlistitem.MaxPackageNameLen)
 		case "namespace":
 			return fmt.Sprintf("namespace must be at most %d characters", watchlistitem.MaxNamespaceLen)
 		case "version":

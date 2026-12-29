@@ -64,6 +64,7 @@ func TestParseWatchlistItem_Version(t *testing.T) {
 		"blank version":                      {pkg("npm", "lodash", " "), "version"},
 		"version with a space after it":      {pkg("npm", "lodash", "1.0 "), "version"},
 		"version with a control character":   {pkg("npm", "lodash", "1.\u00070"), "version"},
+		"name with a control character":      {pkg("npm", "lo\tdash", "1.0"), "package_name"},
 		"version over 256 characters":        {pkg("npm", "lodash", strings.Repeat("1", 257)), "version"},
 		"version on a distribution":          {pkg("Debian", "openssl", "3.0.11-1"), "version"},
 		"version on a distribution release":  {pkg("Debian:12", "openssl", "3.0.11-1"), "version"},

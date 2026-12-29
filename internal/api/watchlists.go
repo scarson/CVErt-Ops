@@ -272,6 +272,8 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 				return invalid(watchlistVersionUnsupported(*req.Ecosystem), ".version")
 			case !validWatchlistItemText(*req.Version, maxWatchlistVersionLen) || strings.ContainsFunc(*req.Version, unicode.IsControl):
 				return invalid(fmt.Sprintf("version must be 1 to %d characters, without control characters", maxWatchlistVersionLen), ".version")
+			case strings.ContainsFunc(*req.PackageName, unicode.IsControl):
+				return invalid("package_name must not hold control characters when the item has a version", ".package_name")
 			case hasSurroundingSpace(*req.Version):
 				return surroundingSpace(*req.Version, "version")
 			}

@@ -2,7 +2,7 @@
 <!-- ABOUTME: Loads again when an activation scan ends, because the scan records matches. -->
 
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PagerButtons from '@/components/PagerButtons.vue'
 import PageState from '@/components/PageState.vue'
@@ -54,10 +54,15 @@ watch(matching, () => {
   reset()
   void reload()
 })
+// The page that was loaded for other watchlists than the rule has now. Its matches stay on screen
+// until the next page is there, which keeps keyboard focus, and its items do not.
+const otherListsPage = shallowRef<typeof data.value>(null)
+const itemsLoaded = computed(() => data.value !== otherListsPage.value)
+
 watch([() => props.ruleStatus, () => props.watchlistIds], ([, lists], [before, listsBefore]) => {
-  // The items on screen are those of the watchlists before, so they go at once.
-  if (!sameWatchlists(lists, listsBefore)) void reload()
-  else if (before === 'activating' && props.ruleStatus !== before) void refresh()
+  const otherLists = !sameWatchlists(lists, listsBefore)
+  if (otherLists) otherListsPage.value = data.value
+  if (otherLists || (before === 'activating' && props.ruleStatus !== before)) void refresh()
 })
 
 // A list can hold many versions of one package.
@@ -75,7 +80,7 @@ function matchedItems(event: AlertEvent) {
 }
 
 const rows = computed(() => data.value?.items.map((event) => ({ event, items: matchedItems(event) })) ?? [])
-const anyUnconfirmed = computed(() => rows.value.some((row) => row.items.shown.some((i) => i.unconfirmed)))
+const anyUnconfirmed = computed(() => itemsLoaded.value && rows.value.some((row) => row.items.shown.some((i) => i.unconfirmed)))
 
 const NO_MATCHES = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
 
@@ -143,7 +148,8 @@ function turn(page: () => void) {
               </span>
             </TableCell>
             <TableCell v-if="hasWatchlists" class="min-w-56 whitespace-normal" data-testid="matched-items">
-              <ul v-if="items.shown.length > 0" class="space-y-1">
+              <span v-if="!itemsLoaded" class="text-muted-foreground">{{ stale ? 'Not loaded' : 'Loading...' }}</span>
+              <ul v-else-if="items.shown.length > 0" class="space-y-1">
                 <li v-for="item in items.shown" :key="item.id" class="wrap-anywhere">
                   <span class="font-mono text-sm">{{ item.label }}</span> <Badge v-if="item.unconfirmed" variant="outline">Not confirmed</Badge>
                 </li>

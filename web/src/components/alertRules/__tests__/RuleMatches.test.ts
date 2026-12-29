@@ -141,7 +141,8 @@ describe('RuleMatches', () => {
       await flushPromises()
       await wrapper.findAll('button').find((b) => b.text().includes('Next'))!.trigger('click')
       await flushPromises()
-      wrapper.get<HTMLElement>('[data-testid="matches-filter"]').element.focus()
+      const link = wrapper.get<HTMLElement>('a[href^="/cves/"]').element
+      link.focus()
       const before = mockGET.mock.calls.length
 
       await wrapper.setProps({ watchlistIds: ['wl-2', 'wl-1'] })
@@ -149,12 +150,24 @@ describe('RuleMatches', () => {
       expect(mockGET).toHaveBeenCalledTimes(before)
 
       // The scan ends with the same answer that brings the other watchlists.
+      mockGET.mockResolvedValue(ok({ items: [event([item({ package_name: 'fastify' })])], next_cursor: 'page-3' }))
       await wrapper.setProps({ watchlistIds: ['wl-3'], ruleStatus: 'active' })
-      expect(wrapper.text()).toContain('Loading matches...')
+      expect(cells()[0]!.text()).toBe('Loading...')
       await flushPromises()
+      expect(cells()[0]!.text()).toContain('npm/fastify')
       expect(mockGET).toHaveBeenCalledTimes(before + 1)
       expect(lastQuery()).toMatchObject({ last_match_state: 'false', cursor: 'page-2', expand: 'rule' })
-      expect(document.activeElement).toBe(wrapper.get('[data-testid="matches-filter"]').element)
+      expect(document.activeElement).toBe(link)
+    })
+
+    it('are not shown when they could not be loaded for other watchlists', async () => {
+      mockGET.mockResolvedValueOnce(ok({ items: [event([item()])] }))
+      await mountMatches(true)
+      mockGET.mockResolvedValueOnce(problem(500, undefined, 'internal error'))
+      await wrapper.setProps({ watchlistIds: ['wl-3'] })
+      await flushPromises()
+      expect(cells()[0]!.text()).toBe('Not loaded')
+      expect(wrapper.text()).toContain('could not be refreshed')
     })
 
     it('says when no item matches any more', async () => {

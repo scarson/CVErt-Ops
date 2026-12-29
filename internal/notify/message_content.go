@@ -164,8 +164,7 @@ func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) in
 		}
 		return `"` + cutText(strings.ReplaceAll(s, `"`, "'"), maxLen-2*runeLen('"'), runeLen) + `"`
 	}
-	total := max(m.Total, len(m.Packages))
-	text, shown := "", 0
+	var items []string
 	for _, p := range m.Packages[:min(len(m.Packages), matchedItemsShown)] {
 		item := part(p.Ecosystem, matchedEcosystemMaxLen) + "/" + part(p.PackageName, matchedNameMaxLen) + " " + part(p.Version, matchedVersionMaxLen)
 		switch {
@@ -174,23 +173,19 @@ func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) in
 		case p.FixedVersion != "":
 			item += " (fixed in " + part(p.FixedVersion, matchedVersionMaxLen) + ")"
 		}
-		if shown > 0 {
-			item = ", " + item
-			room := maxLen
-			if shown+1 < total {
-				room -= matchedMoreMaxLen
-			}
-			if textLen(text+item, runeLen) > room {
-				break
-			}
+		items = append(items, item)
+	}
+	// The most packages that fit with the count of the others. The first always does.
+	for shown := len(items); shown > 0; shown-- {
+		text := strings.Join(items[:shown], ", ")
+		if more := max(m.Total, len(m.Packages)) - shown; more > 0 {
+			text += fmt.Sprintf(" and %d more", more)
 		}
-		text += item
-		shown++
+		if shown == 1 || textLen(text, runeLen) <= maxLen {
+			return text
+		}
 	}
-	if more := total - shown; more > 0 {
-		text += fmt.Sprintf(" and %d more", more)
-	}
-	return text
+	return ""
 }
 
 // needsQuotes reports whether r is a character that matchedItemsText puts between the parts of
@@ -198,9 +193,6 @@ func matchedItemsText(m store.MatchedPackages, maxLen int, runeLen func(rune) in
 func needsQuotes(r rune) bool {
 	return r <= ' ' || r > '~' || strings.ContainsRune(`,()"`, r)
 }
-
-// matchedMoreMaxLen is the room that matchedItemsText keeps for the count of the others.
-const matchedMoreMaxLen = len(" and 999999 more")
 
 // notShownText returns the line that says how many of total CVEs are not among the
 // listed ones, or "" when all are.

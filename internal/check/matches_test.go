@@ -199,3 +199,46 @@ func TestItemsByAdvisory(t *testing.T) {
 		}
 	}
 }
+
+// endingContext is a context that ends at its Err's call number endsAt, or never when that is 0.
+type endingContext struct {
+	context.Context
+	calls, endsAt int
+}
+
+func (c *endingContext) Err() error {
+	c.calls++
+	if c.endsAt > 0 && c.calls >= c.endsAt {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestItemsByAdvisory_StopsPickingFixes: picking a fix sorts and validates its candidates before
+// it asks whether to go on, so the picks that remain when the context ends must not start.
+func TestItemsByAdvisory_StopsPickingFixes(t *testing.T) {
+	items := parseItems(RawItem{Ecosystem: "npm", Name: "widget", Version: "1.0.0"})
+	r := rowsFor(t, items)
+	for id := range 50 {
+		rows := make([]PackageRow, 40)
+		for i := range rows {
+			rows[i] = PackageRow{CVEID: fmt.Sprintf("CVE-2026-%04d", id), RangeType: "SEMVER", Introduced: "0", Fixed: fmt.Sprintf("1.%d.0", i+1)}
+		}
+		r.packages("npm", "widget", rows...)
+	}
+	allocs := func(endsAt int, wantErr error) float64 {
+		return testing.AllocsPerRun(5, func() {
+			if _, err := ItemsByAdvisory(&endingContext{Context: context.Background(), endsAt: endsAt}, items, r.data, 10); !errors.Is(err, wantErr) {
+				t.Fatalf("ends at call %d: error %v, want %v", endsAt, err, wantErr)
+			}
+		})
+	}
+	decide := &endingContext{Context: context.Background()}
+	if _, err := Matches(decide, items, r.data); err != nil {
+		t.Fatal(err)
+	}
+	full, stopped, decided := allocs(0, nil), allocs(decide.calls+1, context.Canceled), allocs(decide.calls, context.Canceled)
+	if picks := full - decided; picks < 50 || stopped-decided > picks/10 {
+		t.Errorf("allocations: %v to decide, %v with every fix, %v when the context ends at the first fix; want few more than to decide", decided, full, stopped)
+	}
+}

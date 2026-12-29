@@ -273,6 +273,9 @@ func TestParseAdvisory(t *testing.T) {
 		if patch == nil {
 			t.Fatal("expected non-nil patch")
 		}
+		if patch.AdvisorySummary != "Short summary." {
+			t.Errorf("summary lost: %q", patch.AdvisorySummary)
+		}
 		if patch.DescriptionPrimary == nil || *patch.DescriptionPrimary != "Long detailed description." {
 			t.Errorf("DescriptionPrimary = %v, want %q", patch.DescriptionPrimary, "Long detailed description.")
 		}

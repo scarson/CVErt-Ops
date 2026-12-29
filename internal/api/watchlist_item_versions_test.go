@@ -259,6 +259,28 @@ func TestWatchlistItemVersions_AlertsEqualCheck(t *testing.T) {
 		}
 		request(http.MethodPut, "/watchlists/"+list+"/items", `{"items":[`+strings.Join(items, ",")+`]}`, http.StatusOK)
 	}
+	django := testutil.DjangoAdvisory()
+	f.db.MustIngest(t, ctx, django, "osv")
+	for _, tc := range testutil.DjangoVersions {
+		components := [][3]string{{"PyPI", "django", tc.Version}}
+		put(components)
+		evaluate()
+		assertAlertsEqualCheck(t, f, tc.Version, components)
+		got, ok := openAlerts(t, f)[django.CVEID]
+		if tc.Verdict == "not_affected" {
+			if ok {
+				t.Errorf("unexpected alert on %s", tc.Version)
+			}
+			continue
+		}
+		if !ok || len(got.Rule.MatchedWatchlistItems) != 1 {
+			t.Fatalf("%s: missing matched item", tc.Version)
+		}
+		item := got.Rule.MatchedWatchlistItems[0]
+		if strOrEmpty(item.Verdict) != tc.Verdict || strOrEmpty(item.Reason) != tc.Reason {
+			t.Errorf("%s: got %s %s", tc.Version, strOrEmpty(item.Verdict), strOrEmpty(item.Reason))
+		}
+	}
 	put(old)
 	evaluate()
 	before := assertAlertsEqualCheck(t, f, "filled", old)

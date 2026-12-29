@@ -284,6 +284,8 @@ func parseAdvisory(r io.Reader) (*feed.CanonicalPatch, error) {
 	desc := strings.Clone(feed.StripNullBytes(adv.Details))
 	if desc == "" {
 		desc = strings.Clone(feed.StripNullBytes(adv.Summary))
+	} else {
+		patch.AdvisorySummary = strings.Clone(feed.StripNullBytes(adv.Summary))
 	}
 	if desc != "" {
 		patch.DescriptionPrimary = &desc

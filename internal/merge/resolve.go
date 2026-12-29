@@ -79,11 +79,12 @@ type ResolvedCVE struct {
 	IsWithdrawn           bool
 
 	// Child table data.
-	References       []ResolvedReference
-	AffectedPackages []feed.AffectedPackage
-	AffectedCPEs     []feed.AffectedCPE
-	CPEMatches       []feed.CPEMatch    // not a material_hash input
-	CNAAffected      []feed.CNAAffected // not a material_hash input
+	References         []ResolvedReference
+	AffectedPackages   []feed.AffectedPackage
+	UnassessedVersions map[string]string
+	AffectedCPEs       []feed.AffectedCPE
+	CPEMatches         []feed.CPEMatch    // not a material_hash input
+	CNAAffected        []feed.CNAAffected // not a material_hash input
 
 	// leftOut lists the sources' values that no field above covers because they are too
 	// long to index.
@@ -264,6 +265,7 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 
 	// --- Affected packages: union of whole ranges ---
 	r.AffectedPackages = unionPackages(patches)
+	r.UnassessedVersions = packageStatements(rows, r.AffectedPackages)
 
 	// --- Affected CPEs: union, deduped by cpe_normalized ---
 	cpeSeen := make(map[string]struct{})

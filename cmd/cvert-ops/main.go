@@ -597,10 +597,35 @@ func registerAlertJobs(p *worker.Pool, st *store.Store, eval *alert.Evaluator) {
 }
 
 // registerMaintenanceJobs registers the system maintenance queues (retention
-// cleanup and search index rebuild) on p. Both serve and worker call it.
+// cleanup, package assessment and search index rebuild) on p. Both serve and worker call it.
 func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config) {
 	p.Register(retention.JobQueue, retentionHandler(st, cfg))
 	p.Register(merge.SearchReindexQueue, searchReindexHandler(st, searchReindexSlice))
+	p.Register(merge.AssessmentQueue, assessmentHandler(st))
+}
+
+// assessmentHandler saves a revision-specific cursor between worker runs.
+// On failure the queue retries the slice from its last saved cursor.
+func assessmentHandler(st *store.Store) worker.Handler {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress merge.AssessmentProgress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("read assessment progress: %w", err)
+		}
+		next, done, err := merge.AssessVersions(ctx, st, progress, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if done {
+			slog.InfoContext(ctx, "package version assessment complete", "revision", next.Revision)
+			return nil
+		}
+		data, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("save assessment progress: %w", err)
+		}
+		return worker.ContinueWith(data)
+	}
 }
 
 // searchReindexBatchSize is how many CVEs each search index rebuild transaction

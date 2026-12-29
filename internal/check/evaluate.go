@@ -519,6 +519,10 @@ func decideAdvisory(m *workMeter, item Item, id string, a *advisoryRows, limits 
 	case item.Package != nil:
 		primary := EvaluatePackageRows(m, item.Package.Ecosystem, item.Version, a.packages)
 		out = Combine(primary, len(a.packages) > 0, ReadCNAEntries(m, item.Version, a.cna))
+		if out.Verdict == NotAffected && out.unassessedVersions != "" &&
+			out.versionNotAssessed(m, item.Version, version.EcosystemOrder(item.Package.Ecosystem)) {
+			out.Verdict, out.Reason = CannotEvaluate, ReasonVersionNotAssessed
+		}
 	default:
 		// The store's statement states no row order, and the advisory's reason
 		// and its matched ranges follow the order rows are read in.
@@ -546,7 +550,7 @@ func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enric
 	adv := Advisory{AdvisoryID: id, CVEIDs: CVEIDsFor(id), Verdict: VerdictCannotEvaluate, MatchedRanges: []MatchedRange{}}
 	if out.Verdict == Affected {
 		adv.Verdict = VerdictAffected
-		if fixed, major := PickFix(m, item.Version, out.Candidates, fixOrder(item), out.Ranges, cnaReader(m, a.cna)); fixed != "" {
+		if fixed, major := out.PickFix(m, item.Version, fixOrder(item), cnaReader(m, a.cna)); fixed != "" {
 			adv.FixedVersion, adv.FixMajor = &fixed, major
 			adv.FixEcosystem = fixEcosystem(item, out.Matched, fixed)
 		}

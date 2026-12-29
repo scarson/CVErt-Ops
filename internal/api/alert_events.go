@@ -60,7 +60,7 @@ type AlertEventWatchlistMatch struct {
 	CPE         *string `json:"cpe,omitzero" nullable:"false" doc:"For a cpe item: the normalized CPE prefix."`
 	Version     *string `json:"version,omitzero" nullable:"false" doc:"For a package item with a version: the version as listed."`
 	Verdict     *string `json:"verdict,omitzero" nullable:"false" enum:"affected,cannot_evaluate" doc:"For a package item with a version: what POST /orgs/{org_id}/check says of the CVE and that version. cannot_evaluate means the match is not confirmed: the CVE names the package, and whether the version is affected is not known."`
-	Reason      *string `json:"reason,omitzero" nullable:"false" doc:"With verdict cannot_evaluate: why, as a reason value of POST /orgs/{org_id}/check, such as cna_cannot_clear."`
+	Reason      *string `json:"reason,omitzero" nullable:"false" doc:"With verdict cannot_evaluate, the reason from POST /orgs/{org_id}/check, such as cna_cannot_clear or version_not_assessed."`
 }
 
 // parseAlertEventExpand reads ?expand=, a comma-separated subset of cve and rule.

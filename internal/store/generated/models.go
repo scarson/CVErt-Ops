@@ -239,16 +239,17 @@ type CveAffectedCpe struct {
 }
 
 type CveAffectedPackage struct {
-	ID           uuid.UUID
-	CveID        string
-	Ecosystem    string
-	PackageName  string
-	Namespace    sql.NullString
-	RangeType    sql.NullString
-	Introduced   sql.NullString
-	Fixed        sql.NullString
-	LastAffected sql.NullString
-	Events       pqtype.NullRawMessage
+	ID                 uuid.UUID
+	CveID              string
+	Ecosystem          string
+	PackageName        string
+	Namespace          sql.NullString
+	RangeType          sql.NullString
+	Introduced         sql.NullString
+	Fixed              sql.NullString
+	LastAffected       sql.NullString
+	Events             pqtype.NullRawMessage
+	UnassessedVersions sql.NullString
 }
 
 type CveCnaAffected struct {

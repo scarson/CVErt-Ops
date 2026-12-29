@@ -157,7 +157,7 @@ func TestLogin_LockedAccountSaysHowLongToWait(t *testing.T) {
 	// The wait is counted from the lock time, so set one that has part of the
 	// lockout behind it.
 	if _, err := db.Pool().Exec(ctx,
-		"UPDATE users SET failed_login_count = 3, locked_at = now() - interval '4 minutes' WHERE email = $1", email); err != nil {
+		"UPDATE users SET failed_login_count = 3, locked_at = $2 WHERE email = $1", email, time.Now().Add(-4*time.Minute)); err != nil {
 		t.Fatalf("lock account: %v", err)
 	}
 

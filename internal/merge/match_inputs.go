@@ -18,14 +18,32 @@ import (
 
 // MatchInputFields holds the resolved CVE fields ComputeMatchInputsHash reads.
 type MatchInputFields struct {
-	CNAAffected   []feed.CNAAffected
-	CPEMatches    []feed.CPEMatch
-	KEVDateAdded  *time.Time
-	KEVDueDate    *time.Time
-	Description   *string
-	DatePublished *time.Time
-	PackageNames  []string
+	CNAAffected        []feed.CNAAffected
+	CPEMatches         []feed.CPEMatch
+	KEVDateAdded       *time.Time
+	KEVDueDate         *time.Time
+	Description        *string
+	DatePublished      *time.Time
+	PackageNames       []string
+	UnassessedVersions map[string]string
 }
+
+func (resolved ResolvedCVE) matchInputsHash() string {
+	return ComputeMatchInputsHash(MatchInputFields{
+		CNAAffected:        resolved.CNAAffected,
+		CPEMatches:         resolved.CPEMatches,
+		KEVDateAdded:       resolved.KEVDateAdded,
+		KEVDueDate:         resolved.KEVDueDate,
+		Description:        resolved.DescriptionPrimary,
+		DatePublished:      resolved.DatePublished,
+		UnassessedVersions: resolved.UnassessedVersions,
+		PackageNames:       collectPackageNames(resolved.AffectedPackages),
+	})
+}
+
+// assessmentRule distinguishes verdict rules that can give different answers
+// for the same statement. Pattern-only revisions leave this value alone.
+const assessmentRule = 1
 
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
@@ -35,18 +53,21 @@ type MatchInputFields struct {
 // included: the version check counts the ranges of every row against its limit. Every field but CNA and CPE is left out when absent, so it adds
 // nothing to the hash of a CVE without it.
 type matchInputs struct {
-	CNA           [][2]string `json:"cna"`
-	CPE           []string    `json:"cpe"`
-	KEVDateAdded  string      `json:"kev_date_added,omitempty"`
-	KEVDueDate    string      `json:"kev_due_date,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	DatePublished string      `json:"date_published,omitempty"`
-	PackageNames  []string    `json:"package_names,omitempty"`
-	CNAPackages   []string    `json:"cna_packages,omitempty"`
+	CNA                [][2]string       `json:"cna"`
+	CPE                []string          `json:"cpe"`
+	KEVDateAdded       string            `json:"kev_date_added,omitempty"`
+	KEVDueDate         string            `json:"kev_due_date,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	DatePublished      string            `json:"date_published,omitempty"`
+	PackageNames       []string          `json:"package_names,omitempty"`
+	CNAPackages        []string          `json:"cna_packages,omitempty"`
+	UnassessedVersions map[string]string `json:"unassessed_versions,omitempty"`
+	AssessmentRule     int               `json:"assessment_rule,omitempty"`
 }
 
 // ComputeMatchInputsHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
 // serialization of the alert rule match inputs that material_hash leaves out:
+//   - package keys with statements about unassessed versions and the scope of each statement;
 //   - each CNA row's vendor and product, ASCII lower-cased, a missing value as "";
 //   - the CPEProductKey of each CPE match with Vulnerable set;
 //   - the CISA KEV date added and due date, as UTC calendar dates. KEV dates
@@ -99,6 +120,10 @@ func ComputeMatchInputsHash(f MatchInputFields) string {
 	slices.Sort(in.CNAPackages)
 	slices.Sort(in.CPE)
 	in.CPE = slices.Compact(in.CPE)
+	if len(f.UnassessedVersions) > 0 {
+		in.UnassessedVersions = f.UnassessedVersions
+		in.AssessmentRule = assessmentRule
+	}
 	in.KEVDateAdded = utcDate(f.KEVDateAdded)
 	in.KEVDueDate = utcDate(f.KEVDueDate)
 	in.Description = derefString(f.Description)

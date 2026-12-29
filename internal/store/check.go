@@ -115,7 +115,7 @@ const rangeSeparator = "\x1f"
 var (
 	checkPackagesSQL = `
 SELECT k.ord, p.cve_id, p.ecosystem, p.package_name, COALESCE(p.range_type, ''), COALESCE(p.introduced, ''),
-       COALESCE(p.fixed, ''), COALESCE(p.last_affected, ''), COALESCE(c.status, '')
+       COALESCE(p.fixed, ''), COALESCE(p.last_affected, ''), COALESCE(p.unassessed_versions, ''), COALESCE(c.status, '')
 FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS k(eco, name, ord)
 CROSS JOIN LATERAL (
   SELECT q.* FROM cve_affected_packages q
@@ -289,9 +289,9 @@ func (r *checkRead) lookups(ctx context.Context, keys check.Keys, cands check.Ca
 		func(rows *sql.Rows) (s scanned[check.PackageRow], err error) {
 			p := &s.row
 			err = rows.Scan(&s.ord, &p.CVEID, &p.Ecosystem, &p.PackageName, &p.RangeType, &p.Introduced, &p.Fixed,
-				&p.LastAffected, &p.Status)
+				&p.LastAffected, &p.UnassessedVersions, &p.Status)
 			s.cveID, s.size = p.CVEID, byteLen(p.CVEID, p.Ecosystem, p.PackageName, p.RangeType, p.Introduced, p.Fixed,
-				p.LastAffected, p.Status)
+				p.LastAffected, p.UnassessedVersions, p.Status)
 			return s, err
 		})
 	if err != nil {

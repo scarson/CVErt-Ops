@@ -74,6 +74,7 @@ function matchedItems(event: AlertEvent) {
     id: item.item_id,
     label: itemLabel(item),
     unconfirmed: item.verdict === 'cannot_evaluate',
+    reason: item.reason,
   }))
   const sorted = [...items.filter((i) => !i.unconfirmed), ...items.filter((i) => i.unconfirmed)]
   return { shown: sorted.slice(0, SHOWN_ITEMS), more: Math.max(0, sorted.length - SHOWN_ITEMS) }
@@ -116,8 +117,8 @@ function turn(page: () => void) {
         A CVE that changes and still matches gets another row. &ldquo;Not sent&rdquo; marks a match without a
         notification: found by a scan of the existing CVEs, or while the organization was suspended.
         <template v-if="anyUnconfirmed">
-          &ldquo;Not confirmed&rdquo; marks a package that the CVE names, where it is not known whether this version is
-          affected.
+          For a package marked &ldquo;Not confirmed&rdquo; or &ldquo;Version not assessed&rdquo;, it is not known whether this version is affected.
+          &ldquo;Version not assessed&rdquo; means the advisory warns about other versions and its ranges omit this release line.
         </template>
       </p>
       <Table>
@@ -151,7 +152,9 @@ function turn(page: () => void) {
               <span v-if="!itemsLoaded" class="text-muted-foreground">{{ stale ? 'Not loaded' : 'Loading...' }}</span>
               <ul v-else-if="items.shown.length > 0" class="space-y-1">
                 <li v-for="item in items.shown" :key="item.id" class="wrap-anywhere">
-                  <span class="font-mono text-sm">{{ item.label }}</span> <Badge v-if="item.unconfirmed" variant="outline">Not confirmed</Badge>
+                  <span class="font-mono text-sm">{{ item.label }}</span> <Badge v-if="item.unconfirmed" variant="outline">
+                    {{ item.reason === 'version_not_assessed' ? 'Version not assessed' : 'Not confirmed' }}
+                  </Badge>
                 </li>
                 <li v-if="items.more > 0" class="text-muted-foreground">and {{ items.more }} more</li>
               </ul>

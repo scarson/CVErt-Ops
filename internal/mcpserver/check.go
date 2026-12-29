@@ -76,18 +76,15 @@ const kindPartial = "partial"
 
 // Value lists the check_components description names, as openapi.json declares them.
 var (
-	checkItemStatuses = []string{"affected", "not_affected", "unresolved", "cannot_evaluate", "no_advisory_found", "invalid"}
-	checkItemReasons  = []string{"unknown_version_scheme", "invalid_version", "invalid_range", "commit_ranges_only", "no_version_bounds",
-		"cna_cannot_clear", "cna_indeterminate", "cna_name_uncertain", "cna_product_not_mapped", "data_incomplete",
-		"distro_package_not_found", "too_many_candidates", "too_many_ranges", "evaluation_failed", "sdk_version_not_comparable",
-		"distro_stream_incomplete", "distro_lists_fixes_only"}
+	checkItemStatuses    = []string{"affected", "not_affected", "unresolved", "cannot_evaluate", "no_advisory_found", "invalid"}
 	checkAdvisoryReasons = []string{"unknown_version_scheme", "invalid_version", "invalid_range", "commit_ranges_only", "no_version_bounds",
-		"cna_cannot_clear", "cna_indeterminate", "cna_name_uncertain", "cna_product_not_mapped", "data_incomplete",
+		"version_not_assessed", "cna_cannot_clear", "cna_indeterminate", "cna_name_uncertain", "cna_product_not_mapped", "data_incomplete",
 		"distro_package_not_found", "too_many_candidates", "too_many_ranges", "evaluation_failed", "sdk_version_not_comparable",
 		"distro_stream_incomplete"}
-	checkPriorities = []string{"kev_ransomware", "kev", "epss_high", "other"}
-	checkWarnings   = []string{"cna_product_not_mapped"}
-	checkErrorCodes = []string{"invalid_form", "invalid_ecosystem", "ecosystem_release_required", "invalid_purl", "unsupported_purl_type",
+	checkItemReasons = slices.Concat(checkAdvisoryReasons, []string{"distro_lists_fixes_only"})
+	checkPriorities  = []string{"kev_ransomware", "kev", "epss_high", "other"}
+	checkWarnings    = []string{"cna_product_not_mapped"}
+	checkErrorCodes  = []string{"invalid_form", "invalid_ecosystem", "ecosystem_release_required", "invalid_purl", "unsupported_purl_type",
 		"unsupported_purl_namespace", "unsupported_repository", "distro_required", "distro_not_recognised", "conflicting_distro",
 		"invalid_cpe", "version_required", "conflicting_version", "value_too_long", "invalid_characters"}
 	checkComponentKinds = []string{"package", "product"}
@@ -129,6 +126,7 @@ Each answer in results:
 - advisories: advisories that report the version affected or cannot be evaluated, in the server's order (by priority, then CISA KEV, then score), each {advisory_id, url, cve_ids, verdict, reason, priority, fixed_version, fix_major, fix_ecosystem, severity, cvss_v3, epss, in_cisa_kev, matched_ranges, matched_ranges_total}:
   - advisory_id works with get_advisory, which gives the advisory's ranges, including last_affected, and takes IDs of up to 256 characters (a longer ID cannot be read with it). cve_ids can be empty: advisory IDs and CVE IDs differ.
   - verdict: ` + strings.Join(checkVerdicts, " or ") + `. reason: why it could not be evaluated, null when affected; values: ` + strings.Join(checkAdvisoryReasons, ", ") + `.
+  - version_not_assessed means the advisory warns about other versions and its ranges omit this package's release line. The version remains undecided and is never offered as a fix. This rule applies to language packages only. A CPE check can give a different answer.
   - fixed_version: the lowest version the advisory data no longer reports as affected; null when none is known. fix_major (` + strings.Join(checkFixMajors, ", ") + `): whether fixed_version has the version's leading number, which is not the same as a release line. fix_ecosystem: the ecosystem of the package range that names the fix; Ubuntu:Pro:<release> means the fix is published only through Ubuntu Pro.
   - epss null means not known; in_cisa_kev null means not known, not false.
   - matched_ranges: at most 5 of the ranges that contain the version, each {evidence (` + strings.Join(checkEvidence, ", ") + `), ecosystem, cpe, introduced, fixed, last_affected}. matched_ranges_total is how many ranges contain it; the verdict and the fix use all of them.

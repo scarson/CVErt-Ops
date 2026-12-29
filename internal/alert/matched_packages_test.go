@@ -14,6 +14,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // storedMatch returns the matched packages in the payload of the rule's event for the CVE.
@@ -28,6 +29,38 @@ func (f *cveListFixture) storedMatch(t *testing.T, ctx context.Context, cveID st
 		t.Fatalf("payload of %s: %v", cveID, err)
 	}
 	return snap
+}
+
+func TestMatchedPackages_DjangoReleaseLines(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newVersionListFixture(t, ctx)
+	advisory := testutil.DjangoAdvisory()
+	f.tdb.MustIngest(t, ctx, advisory, "osv")
+	var items []store.CreateWatchlistItemParams
+	var want []store.MatchedPackage
+	for _, tc := range testutil.DjangoVersions {
+		items = append(items, versionItem("PyPI", "django", tc.Version))
+		if tc.Verdict == "not_affected" {
+			continue
+		}
+		p := store.MatchedPackage{Ecosystem: "PyPI", PackageName: "django", Version: tc.Version, Verdict: tc.Verdict, Reason: check.Reason(tc.Reason)}
+		if tc.Verdict == check.VerdictAffected {
+			p.FixedVersion = "5.2.11"
+		}
+		want = append(want, p)
+	}
+	f.replace(t, ctx, items...)
+	f.evaluateBatch(t, ctx)
+	matched := f.storedMatch(t, ctx, advisory.CVEID).MatchedPackages
+	assert.Equal(t, len(want), matched.Total)
+	assert.ElementsMatch(t, want, matched.Packages)
+	rows, err := f.tdb.AppStore.DigestCVEs(ctx, store.DigestQuery{OrgID: f.orgID, WatchlistIDs: []uuid.UUID{f.watchlist}})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("digest: %d rows, %v", len(rows), err)
+	}
+	assert.Equal(t, advisory.CVEID, rows[0].CveID)
+	assert.Equal(t, matched, rows[0].Matched)
 }
 
 func TestMatchedPackages_AlertAndDigest(t *testing.T) {

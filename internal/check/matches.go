@@ -103,7 +103,7 @@ func ItemsByAdvisory(ctx context.Context, items []Item, data Candidates, limit i
 		matching := MatchingItems{Total: total[id], First: make([]ItemMatch, len(kept))}
 		for i, f := range kept {
 			if f.Verdict == VerdictAffected {
-				f.FixedVersion, _ = PickFix(m, items[f.Item].Version, f.outcome.Candidates, fixOrder(items[f.Item]), f.outcome.Ranges, cnaReader(m, f.cna))
+				f.FixedVersion, _ = f.outcome.PickFix(m, items[f.Item].Version, fixOrder(items[f.Item]), cnaReader(m, f.cna))
 				if err := m.Err(); err != nil {
 					return nil, err
 				}

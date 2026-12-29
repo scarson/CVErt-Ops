@@ -675,7 +675,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "With verdict cannot_evaluate: why, as a reason value of POST /orgs/{org_id}/check, such as cna_cannot_clear.",
+            "description": "With verdict cannot_evaluate, the reason from POST /orgs/{org_id}/check, such as cna_cannot_clear or version_not_assessed.",
             "type": "string"
           },
           "verdict": {
@@ -1898,7 +1898,7 @@
             ]
           },
           "fixed_version": {
-            "description": "The lowest version the advisory data no longer reports as affected; null when none is known.",
+            "description": "The lowest fix the advisory data supports, excluding versions that would get version_not_assessed. Null when none is known.",
             "type": [
               "string",
               "null"
@@ -1938,13 +1938,14 @@
             ]
           },
           "reason": {
-            "description": "Why the advisory could not be evaluated; null when it is affected.",
+            "description": "Why the advisory could not be evaluated. Null when affected. version_not_assessed means the advisory warns about other versions and its ranges omit this package's release line.",
             "enum": [
               "unknown_version_scheme",
               "invalid_version",
               "invalid_range",
               "commit_ranges_only",
               "no_version_bounds",
+              "version_not_assessed",
               "cna_cannot_clear",
               "cna_indeterminate",
               "cna_name_uncertain",
@@ -2282,6 +2283,7 @@
               "invalid_range",
               "commit_ranges_only",
               "no_version_bounds",
+              "version_not_assessed",
               "cna_cannot_clear",
               "cna_indeterminate",
               "cna_name_uncertain",
@@ -2575,6 +2577,7 @@
               "invalid_range",
               "commit_ranges_only",
               "no_version_bounds",
+              "version_not_assessed",
               "cna_cannot_clear",
               "cna_indeterminate",
               "cna_name_uncertain",

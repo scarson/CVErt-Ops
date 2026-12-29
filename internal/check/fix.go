@@ -31,9 +31,9 @@ var (
 //  1. candidates are the upper bounds of the ranges reporting ver as Affected;
 //  2. they are ordered by order, and if order cannot read any of them no
 //     minimum can be established, so there is no fix;
-//  3. the lowest candidate is taken for which every range in ranges answers
-//     NotAffected, and cna (when non-nil) reports neither Affected nor
-//     Indeterminate;
+//  3. the lowest candidate is taken for which every range answers NotAffected,
+//     cna (when non-nil) reports neither Affected nor Indeterminate, and the
+//     advisory does not leave the candidate's release line unassessed;
 //  4. if none passes, there is no fix.
 //
 // order is nil for an ecosystem with no comparator, which gives no fix. fixMajor
@@ -41,18 +41,21 @@ var (
 //
 // It calls m.Tick once per range check and once per cna call, and returns no
 // fix as soon as Tick refuses; the caller then reports m.Err.
-func PickFix(m *workMeter, ver string, candidates []string, order version.Order, ranges []Bound,
+func (out Outcome) PickFix(m *workMeter, ver string, order version.Order,
 	cna func(candidate string) Reading) (fixed string, fixMajor *string) {
-	sorted, ok := sortCandidates(candidates, order)
+	sorted, ok := sortCandidates(out.Candidates, order)
 	if !ok {
 		return "", nil
 	}
 	for _, c := range sorted {
-		passes, ok := candidatePasses(m, c, ranges, cna)
+		passes, ok := candidatePasses(m, c, out.Ranges, cna)
 		if !ok {
 			return "", nil
 		}
-		if passes {
+		if passes && !out.versionNotAssessed(m, c, order) {
+			if m.Err() != nil {
+				return "", nil
+			}
 			major := fixMajorOf(ver, c)
 			return c, &major
 		}

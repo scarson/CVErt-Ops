@@ -406,6 +406,7 @@ const (
 	CheckAdvisoryReasonTooManyCandidates       CheckAdvisoryReason = "too_many_candidates"
 	CheckAdvisoryReasonTooManyRanges           CheckAdvisoryReason = "too_many_ranges"
 	CheckAdvisoryReasonUnknownVersionScheme    CheckAdvisoryReason = "unknown_version_scheme"
+	CheckAdvisoryReasonVersionNotAssessed      CheckAdvisoryReason = "version_not_assessed"
 )
 
 // Valid indicates whether the value is a known member of the CheckAdvisoryReason enum.
@@ -442,6 +443,8 @@ func (e CheckAdvisoryReason) Valid() bool {
 	case CheckAdvisoryReasonTooManyRanges:
 		return true
 	case CheckAdvisoryReasonUnknownVersionScheme:
+		return true
+	case CheckAdvisoryReasonVersionNotAssessed:
 		return true
 	default:
 		return false
@@ -584,6 +587,7 @@ const (
 	CheckItemResultReasonTooManyCandidates       CheckItemResultReason = "too_many_candidates"
 	CheckItemResultReasonTooManyRanges           CheckItemResultReason = "too_many_ranges"
 	CheckItemResultReasonUnknownVersionScheme    CheckItemResultReason = "unknown_version_scheme"
+	CheckItemResultReasonVersionNotAssessed      CheckItemResultReason = "version_not_assessed"
 )
 
 // Valid indicates whether the value is a known member of the CheckItemResultReason enum.
@@ -622,6 +626,8 @@ func (e CheckItemResultReason) Valid() bool {
 	case CheckItemResultReasonTooManyRanges:
 		return true
 	case CheckItemResultReasonUnknownVersionScheme:
+		return true
+	case CheckItemResultReasonVersionNotAssessed:
 		return true
 	default:
 		return false
@@ -781,6 +787,7 @@ const (
 	CheckTargetRecordReasonTooManyCandidates       CheckTargetRecordReason = "too_many_candidates"
 	CheckTargetRecordReasonTooManyRanges           CheckTargetRecordReason = "too_many_ranges"
 	CheckTargetRecordReasonUnknownVersionScheme    CheckTargetRecordReason = "unknown_version_scheme"
+	CheckTargetRecordReasonVersionNotAssessed      CheckTargetRecordReason = "version_not_assessed"
 )
 
 // Valid indicates whether the value is a known member of the CheckTargetRecordReason enum.
@@ -817,6 +824,8 @@ func (e CheckTargetRecordReason) Valid() bool {
 	case CheckTargetRecordReasonTooManyRanges:
 		return true
 	case CheckTargetRecordReasonUnknownVersionScheme:
+		return true
+	case CheckTargetRecordReasonVersionNotAssessed:
 		return true
 	default:
 		return false
@@ -1075,7 +1084,7 @@ type AlertEventWatchlistMatch struct {
 	// PackageName For a package item: the package name as listed.
 	PackageName *string `json:"package_name,omitempty"`
 
-	// Reason With verdict cannot_evaluate: why, as a reason value of POST /orgs/{org_id}/check, such as cna_cannot_clear.
+	// Reason With verdict cannot_evaluate, the reason from POST /orgs/{org_id}/check, such as cna_cannot_clear or version_not_assessed.
 	Reason *string `json:"reason,omitempty"`
 
 	// Verdict For a package item with a version: what POST /orgs/{org_id}/check says of the CVE and that version. cannot_evaluate means the match is not confirmed: the CVE names the package, and whether the version is affected is not known.
@@ -1450,7 +1459,7 @@ type CheckAdvisory struct {
 	// FixMajor Whether fixed_version is in the same major release as the version; null when fixed_version is null.
 	FixMajor *CheckAdvisoryFixMajor `json:"fix_major"`
 
-	// FixedVersion The lowest version the advisory data no longer reports as affected; null when none is known.
+	// FixedVersion The lowest fix the advisory data supports, excluding versions that would get version_not_assessed. Null when none is known.
 	FixedVersion *string `json:"fixed_version"`
 
 	// InCisaKev Whether any CVE in cve_ids is in CISA KEV; null when the record names no CVE that is held, which means not known, not false.
@@ -1465,7 +1474,7 @@ type CheckAdvisory struct {
 	// Priority Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected.
 	Priority *CheckAdvisoryPriority `json:"priority"`
 
-	// Reason Why the advisory could not be evaluated; null when it is affected.
+	// Reason Why the advisory could not be evaluated. Null when affected. version_not_assessed means the advisory warns about other versions and its ranges omit this package's release line.
 	Reason *CheckAdvisoryReason `json:"reason"`
 
 	// Severity The severity stored for the advisory; compare case-insensitively.
@@ -1481,7 +1490,7 @@ type CheckAdvisoryFixMajor string
 // CheckAdvisoryPriority Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected.
 type CheckAdvisoryPriority string
 
-// CheckAdvisoryReason Why the advisory could not be evaluated; null when it is affected.
+// CheckAdvisoryReason Why the advisory could not be evaluated. Null when affected. version_not_assessed means the advisory warns about other versions and its ranges omit this package's release line.
 type CheckAdvisoryReason string
 
 // CheckAdvisoryVerdict This advisory's verdict for the version.

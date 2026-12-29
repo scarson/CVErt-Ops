@@ -112,6 +112,53 @@ func TestReadCheckCandidates_Packages(t *testing.T) {
 	}
 }
 
+func TestUnassessedVersionReaders(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := t.Context()
+	orgID := checkOrg(t, tdb)
+	const id = "CVE-2026-90100"
+	ingestPatch(t, tdb, "osv", feed.CanonicalPatch{
+		CVEID: id, DescriptionPrimary: new("Earlier releases were not checked."),
+		AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "npm", PackageName: "lodash", RangeType: "SEMVER", Introduced: "4.0.0", Fixed: "4.1.0"},
+		},
+	})
+
+	items := []check.Item{{Package: &check.PackageRef{Ecosystem: "npm", Name: "lodash"}, Version: "3.2.1"}}
+	keys := check.KeysFor(items)
+	data, _, _ := readCheck(t, tdb, orgID, keys, store.DefaultCheckLimits, nil)
+	got, err := check.Matches(ctx, items, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := check.AdvisoryMatch{AdvisoryID: id, Verdict: check.VerdictCannotEvaluate, Reason: "version_not_assessed"}
+	if len(got[0]) != 1 || got[0][0] != want {
+		t.Errorf("check candidates matched %+v, want %+v", got[0], want)
+	}
+	// The statement kind counts towards the request's byte limit.
+	limits := store.DefaultCheckLimits
+	limits.RequestBytes = len(id+"npm"+"lodash"+"SEMVER"+"4.0.0"+"4.1.0"+"other") - 1
+	if _, _, _, err := tdb.AppStore.ReadCheckCandidatesWith(ctx, orgID, keys, limits, nil); !errors.Is(err, store.ErrCandidateLimit) {
+		t.Errorf("one byte over limit: got %v, want ErrCandidateLimit", err)
+	}
+
+	list := watchlistOf(t, ctx, tdb, orgID, lodash("3.2.1"))
+	err = tdb.AppStore.WithOrgSnapshotTx(ctx, orgID, func(tx *sql.Tx) error {
+		matches, err := store.WatchlistVersionMatches(ctx, tx, orgID, []uuid.UUID{list}, []string{id})
+		if err != nil {
+			return err
+		}
+		if m := matches[id]; len(m) != 1 || m[0].Verdict != want.Verdict || m[0].Reason != want.Reason {
+			t.Errorf("watchlist matched %+v, want %+v", m, want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReadCheckCandidates_CPEPrefix(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)

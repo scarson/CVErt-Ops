@@ -31,6 +31,7 @@ const (
 	ReasonInvalidRange          Reason = "invalid_range"
 	ReasonCommitRangesOnly      Reason = "commit_ranges_only"
 	ReasonNoVersionBounds       Reason = "no_version_bounds"
+	ReasonVersionNotAssessed    Reason = "version_not_assessed"
 	ReasonCNACannotClear        Reason = "cna_cannot_clear"
 	ReasonCNAIndeterminate      Reason = "cna_indeterminate"
 	ReasonCNANameUncertain      Reason = "cna_name_uncertain"
@@ -66,6 +67,7 @@ type Outcome struct {
 	Matched              []Matched
 	Candidates           []string // upper bounds of ranges reporting Affected
 	Ranges               []Bound  // every range, for validating fix candidates
+	unassessedVersions   string   // statement shared by the package's ranges
 	Comparable           bool     // at least one row was compared
 	InvalidVersion       bool
 	UnknownVersionScheme bool

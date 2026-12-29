@@ -20,6 +20,7 @@ const evidencePackageRange = "package_range"
 // PackageRow is one cve_affected_packages row. Status is its CVE's cves.status.
 type PackageRow struct {
 	CVEID, Ecosystem, PackageName, RangeType, Introduced, Fixed, LastAffected string
+	UnassessedVersions                                                        string
 	Status                                                                    string
 }
 
@@ -40,6 +41,10 @@ func EvaluatePackageRows(m *workMeter, ecosystem, ver string, rows []PackageRow)
 	}
 
 	var verdicts rowVerdicts
+	if len(compared) > 0 {
+		// The merge gives every range of a package the same statement.
+		verdicts.out.unassessedVersions = compared[0].UnassessedVersions
+	}
 	for _, row := range compared {
 		if !m.Tick() {
 			return Outcome{}
@@ -50,6 +55,47 @@ func EvaluatePackageRows(m *workMeter, ecosystem, ver string, rows []PackageRow)
 		}, Matched{Evidence: evidencePackageRange, Ecosystem: row.Ecosystem})
 	}
 	return verdicts.outcome()
+}
+
+// versionNotAssessed checks a version outside every range. Only package
+// bounds name release lines, and only the ecosystem's order places the
+// version below a range. GIT rows and CNA entries contribute no Ranges.
+func (out Outcome) versionNotAssessed(m *workMeter, ver string, order version.Order) bool {
+	if out.unassessedVersions == "" || order == nil {
+		return false
+	}
+	line := version.ReleaseLine(ver)
+	if line == "" {
+		return false
+	}
+	var firstStart string
+	var twoStarts, below bool
+	for _, b := range out.Ranges {
+		if !m.Tick() {
+			return false
+		}
+		r := b.Range
+		if version.ReleaseLine(r.Fixed) == line || version.ReleaseLine(r.LastAffected) == line {
+			return false
+		}
+		if r.Introduced == belowEverything {
+			continue
+		}
+		start := version.ReleaseLine(r.Introduced)
+		if start == line {
+			return false
+		}
+		if firstStart == "" {
+			firstStart = start
+		} else if start != "" && start != firstStart {
+			twoStarts = true
+		}
+		if !below {
+			c, err := order(ver, r.Introduced)
+			below = err == nil && c < 0
+		}
+	}
+	return below && (out.unassessedVersions == "other" || twoStarts)
 }
 
 // comparedRows returns the rows to compare: every row except GIT rows, which

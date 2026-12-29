@@ -272,14 +272,15 @@ func readVersionedPackageRows(ctx context.Context, tx *sql.Tx, orgID uuid.UUID, 
 	var names []string
 	err := queryEach(ctx, tx, sq.Expr(`
 SELECT cap.cve_id, cap.ecosystem, cap.package_name, COALESCE(cap.range_type, ''), COALESCE(cap.introduced, ''),
-       COALESCE(cap.fixed, ''), COALESCE(cap.last_affected, ''), `+ecosystem.FoldedNameSQL("cap.ecosystem", "cap.package_name")+`
+       COALESCE(cap.fixed, ''), COALESCE(cap.last_affected, ''), COALESCE(cap.unassessed_versions, ''),
+       `+ecosystem.FoldedNameSQL("cap.ecosystem", "cap.package_name")+`
 FROM cve_affected_packages cap
 WHERE cap.cve_id = ANY(?) AND `+dsl.VersionedPackageMatchSQL("cap"), pq.Array(cveIDs), pq.Array(watchlistIDs), orgID),
 		func(rows *sql.Rows) error {
 			var row check.PackageRow
 			var folded string
 			if err := rows.Scan(&row.CVEID, &row.Ecosystem, &row.PackageName, &row.RangeType, &row.Introduced,
-				&row.Fixed, &row.LastAffected, &folded); err != nil {
+				&row.Fixed, &row.LastAffected, &row.UnassessedVersions, &folded); err != nil {
 				return err
 			}
 			key := check.PackageKey{Ecosystem: row.Ecosystem, Name: folded}

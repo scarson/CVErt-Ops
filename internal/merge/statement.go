@@ -18,17 +18,18 @@ const (
 )
 
 var (
-	sentenceEnd = regexp.MustCompile(`[.!?]\s+|\n`)
+	sentenceEnd = regexp.MustCompile(`[.!?]\s+|\n[ \t]*\r?\n`)
 	noOthers    = regexp.MustCompile(`(?i)\bno\s+(?:other|previous|prior|earlier|older)\b`)
 	unsupported = regexp.MustCompile(`(?i)` + support)
-	statement   = regexp.MustCompile(`(?i)` +
+	statement   = regexp.MustCompile(`(?is)` +
 		earlier + `.{0,160}?` + releases + `.{0,120}?` + assessment + `|` +
-		releases + `[^.]{0,60}?` + support + `[^.]{0,60}?` + assessment + `|` +
-		earlier + `[^.]{0,80}?` + releases + `[^.]{0,60}?\b(?:may|might|could|are|is|likely|probably)\s+(?:also\s+)?(?:be\s+)?(?:also\s+)?(?:likely\s+)?(?:affected|vulnerable|impacted)\b`)
+		releases + `.{0,60}?` + support + `.{0,60}?` + assessment + `|` +
+		earlier + `.{0,80}?` + releases + `.{0,60}?\b(?:may|might|could|are|is|likely|probably)\s+(?:also\s+)?(?:be\s+)?(?:also\s+)?(?:likely\s+)?(?:affected|vulnerable|impacted)\b`)
 )
 
 // versionStatement examines at most 64 KiB of each untrusted field. A period
-// inside a version number does not end a sentence.
+// inside a version number or a soft line break does not end a sentence.
+// A blank line separates paragraphs even without punctuation.
 func versionStatement(text string) string {
 	text = text[:min(len(text), 64<<10)]
 	kind := ""

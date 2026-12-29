@@ -5,9 +5,11 @@ package migrations_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -34,5 +36,54 @@ func TestUnassessedVersionsUpgrade(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "unassessed_versions_kind" {
 		t.Fatalf("invalid statement: got %v, want check violation on unassessed_versions_kind", err)
+	}
+}
+
+func TestUnassessedVersionsRollbackRechecksMarkedCVEs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testutil.NewTestDB(t)
+	marked := testutil.DjangoAdvisory()
+	db.MustIngest(t, ctx, marked, "osv")
+	plain := testutil.DjangoAdvisory()
+	plain.CVEID, plain.SourceID, plain.DescriptionPrimary = "CVE-2026-44012", "plain", nil
+	db.MustIngest(t, ctx, plain, "osv")
+
+	type state struct {
+		material, inputs  string
+		modified, changed time.Time
+	}
+	read := func(id string) state {
+		t.Helper()
+		var s state
+		err := db.DB().QueryRowContext(ctx, `SELECT material_hash, COALESCE(match_inputs_hash, ''),
+			date_modified_canonical, date_match_inputs_changed FROM cves WHERE cve_id=$1`, id).
+			Scan(&s.material, &s.inputs, &s.modified, &s.changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before, untouched := read(marked.CVEID), read(plain.CVEID)
+	m := newMigrator(t, db)
+	if err := m.Migrate(83); err != nil {
+		t.Fatal(err)
+	}
+	down := read(marked.CVEID)
+	if down.inputs == before.inputs || !down.changed.After(before.changed) {
+		t.Errorf("rollback did not signal removal of the statement: %+v -> %+v", before, down)
+	}
+	if err := m.Migrate(84); err != nil {
+		t.Fatal(err)
+	}
+	if _, done, err := merge.AssessVersions(ctx, db.AppStore, merge.AssessmentProgress{}, time.Minute); err != nil || !done {
+		t.Fatalf("reassess: done %v, err %v", done, err)
+	}
+	after := read(marked.CVEID)
+	if after.inputs != before.inputs || !after.changed.After(down.changed) {
+		t.Errorf("restored statement did not trigger reevaluation: %+v -> %+v", down, after)
+	}
+	if after.material != before.material || !after.modified.Equal(before.modified) || read(plain.CVEID) != untouched {
+		t.Error("rollback or reassessment changed material data or an unmarked CVE")
 	}
 }

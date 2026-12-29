@@ -33,6 +33,8 @@ func TestMatchedItemsText(t *testing.T) {
 	fitsText := "npm/" + fits.PackageName + " 1.0.0 (fixed in 1.0.1)"
 	wide := affectedPackage(strings.Repeat("w", 56), "1.0.0", "1.0.1")
 	wideText := "npm/" + wide.PackageName + " 1.0.0 (fixed in 1.0.1)"
+	long47 := affectedPackage(strings.Repeat("n", 47), "1.0.0", "2.0.0")
+	long47Text := "npm/" + long47.PackageName + " 1.0.0 (fixed in 2.0.0)"
 	for name, tc := range map[string]struct {
 		matched store.MatchedPackages
 		maxLen  int
@@ -50,8 +52,8 @@ func TestMatchedItemsText(t *testing.T) {
 		"not ASCII":    {store.MatchedPackages{Packages: []store.MatchedPackage{affectedPackage("a\uff0cb", "1", "")}, Total: 1}, 500, "npm/\"a\uff0cb\" 1"},
 		// Three packages of 160 in total: no room is kept for a count that is not needed.
 		"just fits": {store.MatchedPackages{Packages: []store.MatchedPackage{fits, fits, fits}, Total: 3}, matchedItemsMinRoom, fitsText + ", " + fitsText + ", " + fitsText},
-		// The third package takes less room than a count of the others.
-		"short third":  {store.MatchedPackages{Packages: []store.MatchedPackage{fits, wide, affectedPackage("n", "1", "")}, Total: 3}, matchedItemsMinRoom, fitsText + ", " + wideText + ", npm/n 1"},
+		// The third package takes less room than the count: 159 with it, 161 with " and 1 more".
+		"short third":  {store.MatchedPackages{Packages: []store.MatchedPackage{long47, long47, affectedPackage("z", "1", "")}, Total: 3}, matchedItemsMinRoom, long47Text + ", " + long47Text + ", npm/z 1"},
 		"short count":  {store.MatchedPackages{Packages: []store.MatchedPackage{fits, wide}, Total: 3}, 150, fitsText + ", " + wideText + " and 1 more"},
 		"count needed": {store.MatchedPackages{Packages: []store.MatchedPackage{fits, fits, fits}, Total: 4}, matchedItemsMinRoom, fitsText + ", " + fitsText + " and 2 more"},
 	} {

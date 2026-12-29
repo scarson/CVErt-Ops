@@ -79,6 +79,8 @@ func TestReplaceFromScan_SendsEveryPackage(t *testing.T) {
 		{"packages whose labels are alike", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
 			{"Identifier":{"PURL":"pkg:maven/org.example/a%40b@1"}},{"Identifier":{"PURL":"pkg:maven/org.example/a@b%401"}}]}]}`,
 			[]string{"Maven/org.example:a@b@1", "Maven/org.example:a@b@1"}},
+		{"the package behind an npm alias", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
+			{"Name":"util-alias","Identifier":{"PURL":"pkg:npm/util-alias@npm:lodash%404.17.20"}}]}]}`, []string{"npm/lodash@4.17.20"}},
 		{"one package under two package URLs", "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[
 			{"Identifier":{"PURL":"pkg:npm/a@1.0.0?file_path=one"}},{"Identifier":{"PURL":"pkg:npm/a@1.0.0?file_path=two"}}]}]}`,
 			[]string{"npm/a@1.0.0"}},
@@ -149,6 +151,14 @@ func TestReplaceFromScan_SaysWhatIsLeftOut(t *testing.T) {
 		res, _ := replaceFrom(t, "--cyclonedx", `{"bomFormat":"CycloneDX","components":[{"type":"library","name":"a","purl":"pkg:npm/a@1.0.0"},
 			{"type":"library","name":"b","version":"1","purl":"pkg:npm/b"},{"type":"library","name":"b","version":"2","purl":"pkg:npm/b"}]}`)
 		if !strings.Contains(res.stderr, "2 packages are left out") {
+			t.Errorf("stderr %q", res.stderr)
+		}
+	})
+
+	t.Run("one package with two IDs is counted once", func(t *testing.T) {
+		res, _ := replaceFrom(t, "--trivy", `{"SchemaVersion":2,"Results":[{"Class":"lang-pkgs","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}},
+			{"ID":"plugin@file:one","Name":"plugin","Identifier":{"PURL":"pkg:npm/plugin"}},{"ID":"plugin@file:two","Name":"plugin","Identifier":{"PURL":"pkg:npm/plugin"}}]}]}`)
+		if !strings.Contains(res.stderr, "1 package is left out") {
 			t.Errorf("stderr %q", res.stderr)
 		}
 	})
@@ -233,7 +243,7 @@ func TestReplaceFromScan_RefusalsSendNothing(t *testing.T) {
 		"no package":                            {"--trivy", `{"SchemaVersion":2}`, "--allow-empty", nil},
 		"no usable package":                     {"--trivy", `{"SchemaVersion":2,"Results":[{"Class":"os-pkgs","Packages":[{"Identifier":{"PURL":"pkg:rpm/redhat/odd@1"}}]}]}`, "rpm (1)", nil},
 		"no component":                          {"--cyclonedx", `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`, "--allow-empty", nil},
-		"CycloneDX given as Trivy":              {"--trivy", cdx, "--cyclonedx", nil},
+		"CycloneDX given as Trivy":              {"--trivy", cdx, "CycloneDX document", nil},
 		"Trivy given as CycloneDX":              {"--cyclonedx", testReport(t, "trivy-npm.json"), "--trivy", nil},
 		"a language target without its packages": {"--trivy", `{"SchemaVersion":2,"Results":[
 			{"Class":"lang-pkgs","Target":"a","Packages":[{"Identifier":{"PURL":"pkg:npm/a@1.0.0"}}]},

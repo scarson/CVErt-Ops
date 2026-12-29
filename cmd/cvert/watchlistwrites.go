@@ -186,14 +186,18 @@ type replaceFlags struct {
 // readItems reads the whole list from the --file, --trivy or --cyclonedx input data,
 // and writes to stderr which packages of a scan are left out.
 func (inv *invocation) readItems(f replaceFlags, data []byte) ([]gen.CreateWatchlistItemBody, error) {
-	flag, parse := "--trivy", parseTrivyReport
+	var list softwareList
+	var err error
+	flag := "--trivy"
 	switch {
 	case f.fileSet:
 		return parseItemsFile(data)
 	case f.cyclonedxSet:
-		flag, parse = "--cyclonedx", parseCycloneDX
+		flag = "--cyclonedx"
+		list, err = parseCycloneDX(data)
+	default:
+		list, err = parseTrivyReport(data, flag)
 	}
-	list, err := parse(data)
 	if err != nil {
 		return nil, err
 	}

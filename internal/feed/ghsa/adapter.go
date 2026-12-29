@@ -414,6 +414,8 @@ func parseAdvisory(rec ghsaAdvisory) *feed.CanonicalPatch {
 	}
 	if desc == "" {
 		desc = strings.Clone(feed.StripNullBytes(rec.Summary))
+	} else {
+		patch.AdvisorySummary = strings.Clone(feed.StripNullBytes(rec.Summary))
 	}
 	if desc != "" {
 		patch.DescriptionPrimary = &desc

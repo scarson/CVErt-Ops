@@ -94,6 +94,7 @@ type CanonicalPatch struct {
 	Status             string            `json:"status,omitempty"`
 	DatePublished      *time.Time        `json:"date_published,omitempty"`
 	DateModified       *time.Time        `json:"date_modified,omitempty"`
+	AdvisorySummary    string            `json:"advisory_summary,omitempty"` // when the description holds the details
 	DescriptionPrimary *string           `json:"description_primary,omitempty"`
 	Severity           *string           `json:"severity,omitempty"`
 	CVSSv3Score        *float64          `json:"cvss_v3_score,omitempty"`
